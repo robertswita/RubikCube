@@ -1,6 +1,6 @@
 ﻿namespace TGL
 {
-    public class TLight : TObject3D
+    public class TLight : TShape
     {
         public TVector Ambient = new TVector(0.3f, 0.3f, 0.3f);
         public TVector Diffuse = new TVector(1, 1, 1);
@@ -8,7 +8,7 @@
         public TVector AttCoeff = new TVector(1, 0.14f, 0.07f);
         public bool IsDirectional;
         public bool IsEnabled = true;
-        public override TObject3D Parent
+        public override TShape Parent
         {
             set
             {

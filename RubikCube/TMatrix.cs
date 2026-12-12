@@ -1,5 +1,9 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Linq;
+using System.Runtime.InteropServices;
 
 namespace TGL
 {
@@ -9,7 +13,7 @@ namespace TGL
         public int ColsCount;
         public int RowsCount;
         public TCols Cols;
-        public int[] DimSizes;
+        public TDims Dims;
         public class TCols
         {
             public TMatrix M;
@@ -39,36 +43,47 @@ namespace TGL
                 Array.Resize(ref M.Data, M.RowsCount * M.ColsCount);
             }
         }
-        public TMatrix(int rowsCount, int colsCount) : base(rowsCount * colsCount)
+        //public TMatrix(int rowsCount, int colsCount) : base(rowsCount * colsCount)
+        //{
+        //    Cols = new TCols();
+        //    Cols.M = this;
+        //    RowsCount = rowsCount;
+        //    ColsCount = colsCount;
+        //    DimSizes = new int[] { RowsCount, ColsCount };
+        //}
+
+        public TMatrix(TDims dims) : base(dims.LinearSize)
         {
+            Dims = dims;
             Cols = new TCols();
             Cols.M = this;
-            RowsCount = rowsCount;
-            ColsCount = colsCount;
-            DimSizes = new int[] { RowsCount, ColsCount };
+            RowsCount = Dims[0];
+            ColsCount = Dims[1];
         }
 
-        public int Coords2Index(int[] coords)
-        {
-            var index = coords[0];
-            for (int i = 1; i < coords.Length; i++)
-                index = index * DimSizes[i] + coords[i];
-            return index;
-        }
+        public TMatrix(params int[] dims) : this(new TDims(dims)) { }
 
-        public TVector Index2Coords(int index)
-        {
-            var stride = Size;
-            var coords = new TVector(DimSizes.Length);
-            for (int i = 0; i < coords.Size; i++)
-            {
-                stride /= DimSizes[i];
-                var coord = index / stride;
-                index -= coord * stride;
-                coords[i] = coord;
-            }
-            return coords;
-        }
+        //public int Coords2Index(int[] coords)
+        //{
+        //    var index = coords[0];
+        //    for (int i = 1; i < coords.Length; i++)
+        //        index = index * DimSizes[i] + coords[i];
+        //    return index;
+        //}
+
+        //public TVector Index2Coords(int index)
+        //{
+        //    var stride = Size;
+        //    var coords = new TVector(DimSizes.Length);
+        //    for (int i = 0; i < coords.Size; i++)
+        //    {
+        //        stride /= DimSizes[i];
+        //        var coord = index / stride;
+        //        index -= coord * stride;
+        //        coords[i] = coord;
+        //    }
+        //    return coords;
+        //}
 
         public override TVector Clone()
         {
@@ -102,7 +117,7 @@ namespace TGL
                 dest.Cols[i] = left * right.Cols[i];
             return dest;
         }
-        public static TVector operator *(TMatrix m, TVector v)
+        public static TVector Mult(TMatrix m, TVector v)
         {
             TVector dest = new TVector(m.RowsCount);
             for (int i = 0; i < m.ColsCount; i++)
@@ -110,10 +125,18 @@ namespace TGL
                     dest += m.Cols[i] * v[i];
             return dest;
         }
-        public static TVector operator *(TVector v, TMatrix m)
+        public static TVector operator *(TMatrix m, TVector v)
         {
-            return m.Transpose() * v;
+            TVector dest = new TVector(m.RowsCount);
+            for (int y = 0; y < m.RowsCount; y++)
+                for (int x = 0; x < m.ColsCount; x++)
+                    dest[y] += m[y, x] * v[x];
+            return dest;
         }
+        //public static TVector operator *(TVector v, TMatrix m)
+        //{
+        //    return m.Transpose() * v;
+        //}
         float _Det;
         public float Det
         {
@@ -190,11 +213,29 @@ namespace TGL
                 this[i, i] = 1;
         }
 
-        public void Rotate(int i, int j, float cosA, float sinA)
+        public override void Rotate(int axis1, int axis2, float cosA, float sinA)
+        {
+            //int row1n = axis1;
+            //int row2n = axis2;
+            //for (int n = 0; n < ColsCount; n++)
+            for (int i = axis1, j = axis2; i < Size; i += RowsCount, j += RowsCount)
+            {
+                var a = Data[i];
+                var b = Data[j];
+                Data[i] = cosA * a - sinA * b;
+                Data[j] = sinA * a + cosA * b;
+                //row1n += RowsCount;
+                //row2n += RowsCount;
+            }
+        }
+
+
+        public void RotatePost(int i, int j, float cosA, float sinA)
         {
             int colA = i * RowsCount;
             int colB = j * RowsCount;
             for (int n = 0; n < RowsCount; n++)
+            //while (colA < colA + RowsCount)
             {
                 float a = Data[colA];
                 float b = Data[colB];
@@ -203,11 +244,39 @@ namespace TGL
                 colA++;
                 colB++;
             }
-            //var iCol = Cols[i] * cosA - Cols[j] * sinA;
-            //var jCol = Cols[i] * sinA + Cols[j] * cosA;
+            //var iCol = Cols[i] * cosA + Cols[j] * sinA;
+            //var jCol = -Cols[i] * sinA + Cols[j] * cosA;
             //Cols[i] = iCol;
             //Cols[j] = jCol;
         }
+
+        public static Color[] Palette = TShape.CreatePalette();
+        public Bitmap Image
+        {
+            get
+            {
+                var width = ColsCount;
+                var height = RowsCount;
+                var bmp = new Bitmap(width, height, PixelFormat.Format8bppIndexed);
+                var min = Data.Min();
+                var max = Data.Max();
+                var rc = new Rectangle(0, 0, width, height);
+                var bmpData = bmp.LockBits(rc, ImageLockMode.WriteOnly, PixelFormat.Format8bppIndexed);
+                var pixels = new byte[bmpData.Stride * height];
+
+                for (int x = 0; x < width; x++)
+                    for (int y = 0; y < height; y++)
+                        pixels[y * bmpData.Stride + x] = (byte)((this[y, x] - min) / (max - min) * (Palette.Length - 1));
+
+                Marshal.Copy(pixels, 0, bmpData.Scan0, pixels.Length);
+                var pal = bmp.Palette;
+                Array.Copy(Palette, pal.Entries, pal.Entries.Length);
+                bmp.Palette = pal;
+                bmp.UnlockBits(bmpData);
+                return bmp;
+            }
+        }
+
     };
 
 }

@@ -1,56 +1,68 @@
-﻿﻿/**********************************************************
+/**********************************************************
 Autor: Robert Świta
 Politechnika Koszalińska
 Katedra Systemów Multimedialnych i Sztucznej inteligencji
 ***********************************************************/
+using GA;
+using RubikCube;
 using System;
 using System.Collections.Generic;
-using System.Text;
 using System.Drawing;
-using System.Windows.Forms;
 using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Windows.Forms;
 
 namespace TGL
 {
-    public class TGLContext
+    public unsafe class TGLContext
     {
         public TGLView View;
         IntPtr HDC;
         IntPtr HRC;
-        Win32.PIXELFORMATDESCRIPTOR pfd;
         public Rectangle Viewport;
-        public TShape Root = new TShape();
+        public TScene Scene;
         public TAffine Transform = new TAffine();
-        public IntPtr Handle
+
+        public IntPtr Handle => HRC;
+
+        public void Create()
         {
-            get
-            {
-                if (HRC == IntPtr.Zero)
-                {
-                    HDC = View.CreateGraphics().GetHdc();
-                    pfd = new Win32.PIXELFORMATDESCRIPTOR();
-                    var idx = Win32.ChoosePixelFormat(HDC, pfd);
-                    Win32.SetPixelFormat(HDC, idx, pfd);
-                    HRC = Win32.wglCreateContext(HDC);
-                    Win32.wglMakeCurrent(HDC, HRC);
-                }
-                return HRC;
-            }
+            HDC = View.CreateGraphics().GetHdc();
+            var pfd = Win32.PIXELFORMATDESCRIPTOR.CreateDefault();
+            var idx = Win32.ChoosePixelFormat(HDC, &pfd);
+            Win32.SetPixelFormat(HDC, idx, &pfd);
+            HRC = Win32.wglCreateContext(HDC);
+            Win32.wglMakeCurrent(HDC, HRC);
+            Gpu.Init();   // buduj wspólny pipeline GPU-GA, póki kontekst jest bieżący
+        }
+
+        public void Release()
+        {
+            Win32.wglMakeCurrent(IntPtr.Zero, IntPtr.Zero);
+            Win32.wglDeleteContext(HRC);
         }
 
         internal void DrawView()
         {
-            if (Handle != IntPtr.Zero)
+            //if (Handle != IntPtr.Zero)
             {
                 Viewport = View.ClientRectangle;
-                var backColor = View.BackColor;
                 Win32.wglMakeCurrent(HDC, HRC);
-                OpenGL.glClearColor(backColor.R / 255f, backColor.G / 255f, backColor.B / 255f, 1);
-                OpenGL.glClear(OpenGL.GL_COLOR_BUFFER_BIT | OpenGL.GL_DEPTH_BUFFER_BIT);
-                OpenGL.glViewport(Viewport.Left, Viewport.Top, Viewport.Width, Viewport.Height);
                 Init();
                 //SetupCamera();
-                DrawScene();
+                // Gather the scene: per-instance world transform + alpha (unsolved cubies are translucent).
+                // Gpu.RenderScene owns the WBOIT passes (opaque -> transparent -> composite) and the clears.
+                var instances = new List<TAffine>();
+                var alphas = new List<float>();
+                if (Scene != null)
+                {
+                    GatherInstances(Scene.Root, new TAffine(), instances, alphas);
+                    Gpu.UpdateLights(Scene.Lights);   // upload the scene lights (UBO) before drawing
+                    Gpu.RenderScene(instances, alphas, View.BackColor, Viewport.Width, Viewport.Height);
+                }
                 Win32.SwapBuffers(HDC);
             }
         }
@@ -76,41 +88,14 @@ namespace TGL
         //    OpenGL.glMatrixMode(OpenGL.GL_MODELVIEW);
         //}
 
-        void DrawScene()
+        // Gathers the accumulated ND world transform of every face-bearing node (all cubies share one
+        // base mesh). TGLContext owns the scene graph; Gpu owns the render pipeline (Gpu.DrawCube).
+        void GatherInstances(TShape obj, TAffine parent, List<TAffine> list, List<float> alphas)
         {
-            Transform = new TAffine();
-            DrawObject(Root);
-        }
-
-        TObject3DComparer ZOrderComparer = new TObject3DComparer();
-        protected void DrawObject(TShape obj)
-        {
-            var transform = Transform.Clone();
-            Transform = Transform * obj.Transform;
-            obj.WorldTransform = Transform.Clone();
-
-            var childrenList = new List<TShape>(obj.Children);
-            if (obj.WorldTransform.Origin.Size > 2)
-                childrenList.Sort(ZOrderComparer);
-            for (int i = 0; i < obj.Children.Count; i++)
-                DrawObject(childrenList[i]);
-            OpenGL.glBegin(OpenGL.GL_QUADS);
-            for (int i = 0; i < obj.Faces.Count; i++)
-            {
-                var v = obj.Vertices[obj.Faces[i]];
-                if (i % 4 == 0)
-                {
-                    var color = obj.Colors[i / 4];
-                    OpenGL.glColor4ub(color.R, color.G, color.B, (byte)(255 * obj.Transparency));
-                }
-                v = Transform * v;
-                if (v.Size == 2)
-                    OpenGL.glVertex2f(v.X, v.Y);
-                else
-                    OpenGL.glVertex3f(v.X, v.Y, v.Z);
-            }
-            OpenGL.glEnd();
-            Transform = transform;
+            var world = parent * obj.Transform;
+            if (obj.Faces.Count > 0) { list.Add(world); alphas.Add(obj.Transparency); }
+            foreach (var child in obj.Children)
+                GatherInstances(child, world, list, alphas);
         }
 
         //void gluPickMatrix(double x, double y, double w, double h)
@@ -138,8 +123,8 @@ namespace TGL
         {
             if (!IsInited)
             {
-                OpenGL.glEnable(OpenGL.GL_DEPTH_TEST);
-                //OpenGL.glDisable(OpenGL.GL_CULL_FACE);  // Disable face culling to show all faces
+                OpenGL.Enable(OpenGL.GL_DEPTH_TEST);
+                //OpenGL.Enable(OpenGL.GL_CULL_FACE);  // Disable face culling to show all faces
                 //OpenGL.glPolygonMode(OpenGL.GL_FRONT_AND_BACK, OpenGL.GL_LINE);
                 //OpenGL.glEnable(OpenGL.GL_TEXTURE_2D);
                 //OpenGL.glEnable(OpenGL.GL_LIGHTING);
@@ -147,11 +132,11 @@ namespace TGL
                 //OpenGL.glEnable(OpenGL.GL_NORMALIZE);
                 if (IsTransparencyOn)
                 {
-                    OpenGL.glEnable(OpenGL.GL_BLEND);
-                    OpenGL.glBlendFunc(OpenGL.GL_SRC_ALPHA, OpenGL.GL_ONE_MINUS_SRC_ALPHA);
+                    OpenGL.Enable(OpenGL.GL_BLEND);
+                    OpenGL.BlendFunc(OpenGL.GL_SRC_ALPHA, OpenGL.GL_ONE_MINUS_SRC_ALPHA);
                 }
                 else
-                    OpenGL.glDisable(OpenGL.GL_BLEND);
+                    OpenGL.Disable(OpenGL.GL_BLEND);
                 IsInited = true;
             }
         }

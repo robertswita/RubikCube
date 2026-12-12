@@ -334,10 +334,11 @@ public partial class MainPage : ContentPage
 
             if (_frameNo <= FrameCount)
             {
-                double angle = 90 * (_currentMove.Angle + 1);
+                double angle = 90 * _currentMove.Angle;
                 if (angle > 180) angle -= 360;
                 angle *= (double)_frameNo / FrameCount;
-                _actSlice!.Transform = TAffine.CreateRotation(_currentMove.Plane, angle);
+                _actSlice!.Transform = new TAffine();
+                _actSlice!.Transform.Rotate(_currentMove.Plane, angle);
             }
             else
             {
@@ -489,7 +490,7 @@ public partial class MainPage : ContentPage
                 _highScore = _ga.HighScore;
 
                 // Queue moves for animation
-                for (int i = 0; i < _ga.Best.MovesCount; i++)
+                for (int i = 0; i < _ga.Best.BestMovesCount; i++)
                 {
                     var move = TMove.Decode((int)_ga.Best.Genes[i]);
                     _moveQueue.Enqueue(move);
@@ -543,7 +544,7 @@ public partial class MainPage : ContentPage
         if (_gaCts?.Token.IsCancellationRequested == true)
             throw new OperationCanceledException();
 
-        specimen.Check();
+        specimen.Correct();
         specimen.Fitness = double.MaxValue;
 
         // Use the GA cube copy for evaluation
@@ -570,7 +571,7 @@ public partial class MainPage : ContentPage
             if (fitness < specimen.Fitness)
             {
                 specimen.Fitness = fitness;
-                specimen.MovesCount = i + 1;
+                specimen.BestMovesCount = i + 1;
             }
         }
 
@@ -623,10 +624,10 @@ public partial class MainPage : ContentPage
             {
                 using var writer = new BinaryWriter(File.Open(SolutionPath, FileMode.Append));
                 writer.Write(code);
-                writer.Write(solution.MovesCount);
+                writer.Write(solution.BestMovesCount);
 
-                var genes = new List<int>(solution.MovesCount);
-                for (int i = 0; i < solution.MovesCount; i++)
+                var genes = new List<int>(solution.BestMovesCount);
+                for (int i = 0; i < solution.BestMovesCount; i++)
                 {
                     genes.Add((int)solution.Genes[i]);
                     writer.Write(genes[i]);
